@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	//q96  = new(big.Int).Lsh(big.NewInt(1), 96)
 	q192 = new(big.Int).Lsh(big.NewInt(1), 192)
 	ten  = big.NewInt(10)
 )
@@ -18,7 +19,23 @@ func RatToBigIntFloor(r *big.Rat) *big.Int {
 	return new(big.Int).Quo(r.Num(), r.Denom())
 }
 
-func PriceX96(amount0, amount1 *big.Int, decimals0, decimals1 uint8) (*big.Int, error) {
+func RatToDecimal(r *big.Rat, precision int) string {
+	if r == nil {
+		return ""
+	}
+	return r.FloatString(precision)
+}
+
+func HumanToRaw(amount *big.Rat, decimals uint8) *big.Int {
+	raw := new(big.Rat).Mul(amount, new(big.Rat).SetInt(Pow10(decimals)))
+	return RatToBigIntFloor(raw)
+}
+
+func RawToHuman(amount *big.Int, decimals uint8) *big.Rat {
+	return new(big.Rat).SetFrac(amount, Pow10(decimals))
+}
+
+func PriceX96(amount0, amount1 *big.Int) (*big.Int, error) {
 	if amount0 == nil || amount1 == nil {
 		return nil, errors.New("amounts cannot be nil")
 	} else if amount0.Sign() <= 0 || amount1.Sign() <= 0 {
@@ -38,19 +55,43 @@ func PriceX96(amount0, amount1 *big.Int, decimals0, decimals1 uint8) (*big.Int, 
 	//
 	//                     _____
 	//     sqrtPriceX96 = √P×2⁹⁶
-	//
-	numerator := new(big.Int).Mul(amount1, Pow10(decimals0))
-	numerator.Lsh(numerator, 192)
-	denominator := new(big.Int).Mul(amount0, Pow10(decimals1))
-	priceX192 := new(big.Int).Quo(numerator, denominator)
-	return new(big.Int).Sqrt(priceX192), nil
+	// -----------------------------------------------------
+	// sqrtPriceX96 = sqrt(amount1 / amount0) * 2^96
+	// sqrtPriceX96 = sqrt((amount1 << 192) / amount0)
+	num := new(big.Int).Lsh(new(big.Int).Set(amount1), 192)
+	x := new(big.Int).Quo(num, amount0)
+
+	return new(big.Int).Sqrt(x), nil
 }
 
-func PriceFrom(sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Rat, error) {
+func PriceX96Human(amount0, amount1 *big.Rat, decimals0, decimals1 uint8) (*big.Int, error) {
+	if amount0 == nil || amount1 == nil {
+		return nil, errors.New("amounts cannot be nil")
+	} else if amount0.Sign() <= 0 || amount1.Sign() <= 0 {
+		return nil, errors.New("amounts must be positive")
+	}
+
+	raw0 := HumanToRaw(amount0, decimals0)
+	raw1 := HumanToRaw(amount1, decimals1)
+
+	return PriceX96(raw0, raw1)
+}
+
+func Price(sqrtPriceX96 *big.Int) (*big.Rat, error) {
 	if sqrtPriceX96 == nil {
 		return nil, errors.New("sqrtPriceX96 cannot be nil")
 	} else if sqrtPriceX96.Sign() <= 0 {
 		return nil, errors.New("sqrtPriceX96 must be positive")
+	}
+
+	num := new(big.Int).Mul(sqrtPriceX96, sqrtPriceX96)
+	return new(big.Rat).SetFrac(num, q192), nil
+}
+
+func PriceHuman(sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Rat, error) {
+	price, err := Price(sqrtPriceX96)
+	if err != nil {
+		return nil, err
 	}
 
 	// Raw price from sqrtPriceX96:
@@ -71,59 +112,77 @@ func PriceFrom(sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Rat, err
 	//         ⎛ sqrtPriceX96 ⎞²     10ᵗᵒᵏᵉⁿᴰᵉᶜⁱᵐᵃˡˢ⁰
 	//     P = ⎜ ──────────── ⎟   ✕  ────────────────
 	//         ⎝      2⁹⁶     ⎠      10ᵗᵒᵏᵉⁿᴰᵉᶜⁱᵐᵃˡˢ¹
-	//
-	num := new(big.Int).Mul(sqrtPriceX96, sqrtPriceX96)
-	num.Mul(num, Pow10(decimals1))
-	den := new(big.Int).Mul(q192, Pow10(decimals0))
-	return new(big.Rat).SetFrac(num, den), nil
+	// ---------------------------------------------------
+	// humanPrice = price * 10^decimals0 / 10^decimals1
+	scale := new(big.Rat).SetFrac(Pow10(decimals0), Pow10(decimals1))
+
+	return new(big.Rat).Mul(price, scale), nil
 }
 
-func InversePriceFrom(sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Rat, error) {
-	price, err := PriceFrom(sqrtPriceX96, decimals0, decimals1)
+func InversePrice(sqrtPriceX96 *big.Int) (*big.Rat, error) {
+	price, err := Price(sqrtPriceX96)
 	if err != nil {
 		return nil, err
 	}
+
 	return new(big.Rat).Inv(price), nil
 }
 
-func RatToDecimal(r *big.Rat, precision int) string {
-	if r == nil {
-		return ""
+func InversePriceHuman(sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Rat, error) {
+	price, err := PriceHuman(sqrtPriceX96, decimals0, decimals1)
+	if err != nil {
+		return nil, err
 	}
-	return r.FloatString(precision)
+
+	return new(big.Rat).Inv(price), nil
 }
 
-func Amount1FromAmount0(amount0 *big.Int, sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Int, error) {
+func Amount1FromAmount0(amount0 *big.Int, sqrtPriceX96 *big.Int) (*big.Int, error) {
 	if amount0 == nil {
 		return nil, errors.New("amount0 cannot be nil")
 	} else if amount0.Sign() < 0 {
 		return nil, errors.New("amount0 cannot be negative")
 	}
 
-	price, err := PriceFrom(sqrtPriceX96, decimals0, decimals1)
+	price, err := Price(sqrtPriceX96)
 	if err != nil {
 		return nil, err
 	}
-	display0 := new(big.Rat).SetFrac(amount0, Pow10(decimals0))
-	display1 := new(big.Rat).Mul(display0, price)
-	token1 := new(big.Rat).Mul(display1, new(big.Rat).SetInt(Pow10(decimals1)))
-	return RatToBigIntFloor(token1), nil
+
+	amount1 := new(big.Rat).Mul(new(big.Rat).SetInt(amount0), price)
+	return RatToBigIntFloor(amount1), nil
 }
 
-func Amount0FromAmount1(amount1 *big.Int, sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Int, error) {
+func Amount0FromAmount1(amount1 *big.Int, sqrtPriceX96 *big.Int) (*big.Int, error) {
 	if amount1 == nil {
 		return nil, errors.New("amount1 cannot be nil")
 	} else if amount1.Sign() < 0 {
 		return nil, errors.New("amount1 cannot be negative")
 	}
 
-	inversePrice, err := InversePriceFrom(sqrtPriceX96, decimals0, decimals1)
+	price, err := Price(sqrtPriceX96)
 	if err != nil {
 		return nil, err
 	}
 
-	display1 := new(big.Rat).SetFrac(amount1, Pow10(decimals1))
-	display0 := new(big.Rat).Mul(display1, inversePrice)
-	token0 := new(big.Rat).Mul(display0, new(big.Rat).SetInt(Pow10(decimals0)))
-	return RatToBigIntFloor(token0), nil
+	amount0 := new(big.Rat).Quo(new(big.Rat).SetInt(amount1), price)
+	return RatToBigIntFloor(amount0), nil
+}
+
+func Amount1FromAmount0Human(amount0 *big.Rat, sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Rat, error) {
+	price, err := PriceHuman(sqrtPriceX96, decimals0, decimals1)
+	if err != nil {
+		return nil, err
+	}
+
+	return new(big.Rat).Mul(amount0, price), nil
+}
+
+func Amount0FromAmount1Human(amount1 *big.Rat, sqrtPriceX96 *big.Int, decimals0, decimals1 uint8) (*big.Rat, error) {
+	price, err := PriceHuman(sqrtPriceX96, decimals0, decimals1)
+	if err != nil {
+		return nil, err
+	}
+
+	return new(big.Rat).Quo(amount1, price), nil
 }
